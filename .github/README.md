@@ -16,8 +16,6 @@ finished. The `pstats` program shows this information.
 | 3 | Amr Ahmed Helmy | 241001537 |
 | 4 | Ramez Romany | 241000947 |
 | 5 | Farah Abdelwahab Youssef | 241001708 |
-| 6 | Farah Rabie | 241000677 |
-| 7 | Ali Zorkany | 222000111 |
 
 ## Build and run
 
