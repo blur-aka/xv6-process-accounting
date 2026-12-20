@@ -48,10 +48,25 @@ the process's statistics are lost. Real process accounting (like Unix
 - Field `switches` renamed to `sched_count` / column `SCHED`: it counts
   how many times the scheduler picked the process.
 
-## 5. pstats usage
+## 5. PPID and memory columns (version 3)
+- kernel/procstat.h: added `ppid` and `mem_kb`.
+- kernel/proc.c, `fill_procstat()`: `ppid = p->parent->pid` (0 for init),
+  `mem_kb = p->sz / 1024`.
+- `p->parent` is protected by `wait_lock`, and xv6's rule is that
+  `wait_lock` is taken before any `p->lock`. So `getpstats()` now takes
+  `wait_lock` then `p->lock` for each process. `exit()` already holds
+  both when it calls `acct_record()`.
+- A program started with `&` shows PPID 1: the shell forks a helper that
+  forks the program and exits, so the program is re-parented to init.
+
+## 6. pstats usage
     pstats          all live processes
     pstats <pid>    one live process
     pstats -a       recently finished processes (newest first)
+
+## 7. Git
+The project is a Git repository with three commits: the original team
+version (v1), the v2 improvements and the v3 columns. See `git log`.
 
 ## Files changed
 kernel/procstat.h, kernel/proc.c, kernel/defs.h, kernel/sysproc.c,

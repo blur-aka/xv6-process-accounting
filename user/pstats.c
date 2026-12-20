@@ -55,9 +55,11 @@ col_int(int v, int width)
 static void
 print_header(int finished)
 {
-  col_str("PID", 6);
+  col_str("PID", 5);
+  col_str("PPID", 6);
   col_str("NAME", 16);
   col_str(finished ? "STATUS" : "STATE", 10);
+  col_str("MEM(KB)", 9);
   col_str("CPU(ms)", 10);
   col_str("LIFE(ms)", 10);
   printf("SCHED\n");
@@ -66,12 +68,14 @@ print_header(int finished)
 static void
 print_row(struct procstat *s, int finished)
 {
-  col_num(s->pid, 6);
+  col_num(s->pid, 5);
+  col_num(s->ppid, 6);
   col_str(s->name, 16);
   if(finished)
     col_int(s->xstate, 10);   // exit status
   else
     col_str(s->state, 10);
+  col_num(s->mem_kb, 9);
   col_num(s->cpu_time, 10);
   col_num(s->lifetime, 10);
   printf("%lu\n", s->sched_count);

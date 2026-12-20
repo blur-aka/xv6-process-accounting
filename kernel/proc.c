@@ -731,7 +731,7 @@ static char *acct_states[] = {
 
 // Fill one accounting record from a proc.
 // Converts raw r_time() units into milliseconds.
-// Caller must hold p->lock.
+// Caller must hold wait_lock (for p->parent) and p->lock.
 static void
 fill_procstat(struct proc *p, struct procstat *s)
 {
@@ -746,6 +746,8 @@ fill_procstat(struct proc *p, struct procstat *s)
 
   memset(s, 0, sizeof(*s));
   s->pid = p->pid;
+  s->ppid = p->parent ? p->parent->pid : 0;
+  s->mem_kb = p->sz / 1024;
   s->xstate = p->xstate;
   safestrcpy(s->name, p->name, sizeof(s->name));
   safestrcpy(s->state, acct_states[p->state], sizeof(s->state));
@@ -754,7 +756,7 @@ fill_procstat(struct proc *p, struct procstat *s)
   s->sched_count = p->schedule_count;
 }
 
-// Called from exit() with p->lock held.
+// Called from exit() with wait_lock and p->lock held.
 // Copies the process's final statistics into acct_log.
 void
 acct_record(struct proc *p)
@@ -784,15 +786,19 @@ getpstats(uint64 addr, int max)
     return -1;
 
   for(p = proc; p < &proc[NPROC] && count < max; p++){
+    // wait_lock protects p->parent; xv6 rule: take it before p->lock.
+    acquire(&wait_lock);
     acquire(&p->lock);
     if(p->state == UNUSED){
       release(&p->lock);
+      release(&wait_lock);
       continue;
     }
     fill_procstat(p, &s);
     release(&p->lock);
+    release(&wait_lock);
 
-    // copyout() may sleep, so it must run without p->lock.
+    // copyout() may sleep, so it must run without any spinlock.
     if(copyout(myproc()->pagetable, addr + count * sizeof(s),
                (char *)&s, sizeof(s)) < 0)
       return -1;

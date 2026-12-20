@@ -12,9 +12,11 @@
 // All times are in milliseconds.
 struct procstat {
     int pid;
+    int ppid;            // parent's pid (0 if none)
     int xstate;          // exit status (only for finished processes)
     char name[16];
     char state[12];
+    uint64 mem_kb;       // user memory size in KB
     uint64 cpu_time;     // ms spent running on a CPU
     uint64 lifetime;     // ms from creation until now (or until exit)
     uint64 sched_count;  // how many times the scheduler picked it
