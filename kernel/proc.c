@@ -27,6 +27,14 @@ extern char trampoline[]; // trampoline.S
 // must be acquired before any p->lock.
 struct spinlock wait_lock;
 
+// Process Accounting: log of recently finished processes.
+// A circular buffer: when it is full, the oldest record is
+// overwritten. acct_lock protects acct_log, acct_next, acct_total.
+struct spinlock acct_lock;
+static struct procstat acct_log[ACCT_LOG_SIZE];
+static int acct_next = 0;    // slot for the next record
+static int acct_total = 0;   // records written since boot
+
 // Allocate a page for each process's kernel stack.
 // Map it high in memory, followed by an invalid
 // guard page.
@@ -52,6 +60,7 @@ procinit(void)
   
   initlock(&pid_lock, "nextpid");
   initlock(&wait_lock, "wait_lock");
+  initlock(&acct_lock, "acct_lock");
   for(p = proc; p < &proc[NPROC]; p++) {
       initlock(&p->lock, "proc");
       p->state = UNUSED;
@@ -364,6 +373,10 @@ kexit(int status)
 
   // Record process termination time
   p->exited_at = r_time();
+
+  // Save a permanent accounting record before the
+  // proc slot is freed by the parent's wait().
+  acct_record(p);
 
   p->state = ZOMBIE;
 
@@ -706,69 +719,113 @@ procdump(void)
   }
 }
 
+// Names used in accounting records, indexed by enum procstate.
+static char *acct_states[] = {
+  [UNUSED]    "UNUSED",
+  [USED]      "USED",
+  [SLEEPING]  "SLEEPING",
+  [RUNNABLE]  "RUNNABLE",
+  [RUNNING]   "RUNNING",
+  [ZOMBIE]    "ZOMBIE",
+};
+
+// Fill one accounting record from a proc.
+// Converts raw r_time() units into milliseconds.
+// Caller must hold p->lock.
+static void
+fill_procstat(struct proc *p, struct procstat *s)
+{
+  uint64 now = r_time();
+  uint64 cpu = p->cpu_time;
+  uint64 end = p->exited_at ? p->exited_at : now;
+
+  // A running process has not had its current time slice
+  // added yet (that happens in scheduler() after swtch()).
+  if(p->state == RUNNING && p->run_start)
+    cpu += now - p->run_start;
+
+  memset(s, 0, sizeof(*s));
+  s->pid = p->pid;
+  s->xstate = p->xstate;
+  safestrcpy(s->name, p->name, sizeof(s->name));
+  safestrcpy(s->state, acct_states[p->state], sizeof(s->state));
+  s->cpu_time = cpu / TIME_UNITS_PER_MS;
+  s->lifetime = (end - p->created_at) / TIME_UNITS_PER_MS;
+  s->sched_count = p->schedule_count;
+}
+
+// Called from exit() with p->lock held.
+// Copies the process's final statistics into acct_log.
+void
+acct_record(struct proc *p)
+{
+  struct procstat s;
+
+  fill_procstat(p, &s);
+  safestrcpy(s.state, "EXITED", sizeof(s.state));
+
+  acquire(&acct_lock);
+  acct_log[acct_next] = s;
+  acct_next = (acct_next + 1) % ACCT_LOG_SIZE;
+  acct_total++;
+  release(&acct_lock);
+}
+
+// Copy statistics of all live processes to user address addr.
+// Returns the number of records copied, or -1 on error.
 int
 getpstats(uint64 addr, int max)
 {
-    struct proc *p;
-    int count = 0;
+  struct proc *p;
+  struct procstat s;
+  int count = 0;
 
-    char *states[] = {
-        "UNUSED",
-        "USED",
-        "SLEEPING",
-        "RUNNABLE",
-        "RUNNING",
-        "ZOMBIE"
-    };
+  if(max < 1 || max > NPROC)
+    return -1;
 
-    if(max < 1 || max > NPROC)
-        return -1;
-
-    for(p = proc; p < &proc[NPROC]; p++) {
-        struct procstat s;
-
-        if(count >= max)
-            break;
-
-        acquire(&p->lock);
-
-        if(p->state == UNUSED) {
-            release(&p->lock);
-            continue;
-        }
-
-        memset(&s, 0, sizeof(s));
-
-        uint64 now = r_time();
-
-        s.pid = p->pid;
-
-        safestrcpy(s.name, p->name,
-                   sizeof(s.name));
-
-        safestrcpy(s.state, states[p->state],
-                   sizeof(s.state));
-
-        s.cpu_time = p->cpu_time;
-
-        if(p->state == RUNNING)
-            s.cpu_time += now - p->run_start;
-
-        s.lifetime = (p->exited_at ?
-                      p->exited_at : now)
-                      - p->created_at;
-
-        s.switches = p->schedule_count;
-
-        release(&p->lock);
-
-        if(copyout(myproc()->pagetable,
-                   addr + count * sizeof(s),
-                   (char *)&s, sizeof(s)) < 0)
-            return -1;
-
-        count++;
+  for(p = proc; p < &proc[NPROC] && count < max; p++){
+    acquire(&p->lock);
+    if(p->state == UNUSED){
+      release(&p->lock);
+      continue;
     }
+    fill_procstat(p, &s);
+    release(&p->lock);
 
-    return count;
+    // copyout() may sleep, so it must run without p->lock.
+    if(copyout(myproc()->pagetable, addr + count * sizeof(s),
+               (char *)&s, sizeof(s)) < 0)
+      return -1;
+    count++;
+  }
+
+  return count;
+}
+
+// Copy the finished-process log to user address addr,
+// newest record first. Returns the number of records copied.
+int
+getacct(uint64 addr, int max)
+{
+  struct procstat snap[ACCT_LOG_SIZE];
+  int n, i;
+
+  if(max < 1)
+    return -1;
+
+  // Take a snapshot under the lock, then copy out without it.
+  acquire(&acct_lock);
+  n = acct_total < ACCT_LOG_SIZE ? acct_total : ACCT_LOG_SIZE;
+  for(i = 0; i < n; i++){
+    int slot = (acct_next - 1 - i + ACCT_LOG_SIZE) % ACCT_LOG_SIZE;
+    snap[i] = acct_log[slot];
+  }
+  release(&acct_lock);
+
+  if(n > max)
+    n = max;
+  if(n > 0 && copyout(myproc()->pagetable, addr,
+                      (char *)snap, n * sizeof(struct procstat)) < 0)
+    return -1;
+  return n;
 }

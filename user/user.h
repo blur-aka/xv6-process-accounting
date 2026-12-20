@@ -50,3 +50,4 @@ void free(void*);
 
 struct procstat;
 int getpstats(struct procstat *, int);
+int getacct(struct procstat *, int);

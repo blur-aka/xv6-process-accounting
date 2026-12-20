@@ -106,16 +106,26 @@ sys_uptime(void)
   return xticks;
 }
 
-extern int getpstats(uint64, int);
-
+// Process Accounting: statistics of live processes.
 uint64
 sys_getpstats(void)
 {
-    uint64 addr;
-    int max;
+  uint64 addr;
+  int max;
 
-    argaddr(0, &addr);
-    argint(1, &max);
+  argaddr(0, &addr);
+  argint(1, &max);
+  return getpstats(addr, max);
+}
 
-    return getpstats(addr, max);
+// Process Accounting: log of finished processes.
+uint64
+sys_getacct(void)
+{
+  uint64 addr;
+  int max;
+
+  argaddr(0, &addr);
+  argint(1, &max);
+  return getacct(addr, max);
 }
